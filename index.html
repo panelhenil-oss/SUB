@@ -7,6 +7,7 @@
   <meta name="description" content="Get the latest scripts." />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://api.github.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <style>
     html, body { background: #06070a; margin: 0; }
@@ -17,40 +18,79 @@
 <body>
   <div id="boot"></div>
   <!--
-    POKRETAČ — ovaj fajl se NIKAD ne mijenja.
-    Svaki put učitava najnoviji config.js (sa jedinstvenom adresom),
-    pa ni browser ni GitHub ne mogu da pokažu staru verziju sajta.
-    Sadržaj sajta je u config.js (pravi ga Script Update Editor).
+    SU_LOADER v3 — POKRETAČ. Ovaj fajl se ne mijenja.
+    Sadržaj sajta (config.js, hub.*/update.*) čita DIREKTNO iz GitHub repoa,
+    pa je svaka izmena vidljiva odmah — ne čeka se GitHub Pages objava.
+    Redoslijed: 1) GitHub API (uvijek najnovije)  2) raw.githubusercontent  3) fajlovi sa ovog sajta.
   -->
   <script>
   (function () {
     var boot = document.getElementById('boot');
-    var slow = setTimeout(function () { boot.textContent = 'Loading…'; }, 600);
+    var slow = setTimeout(function () { boot.textContent = 'Loading…'; }, 700);
     function fail() {
       clearTimeout(slow);
       boot.innerHTML = 'Could not load the page. <a href="javascript:location.reload()">Try again</a>';
     }
-    var c = document.createElement('script');
-    c.src = 'config.js?t=' + Date.now();
-    c.onerror = fail;
-    c.onload = function () {
+
+    // Koji repo je ovo?  korisnik.github.io/REPO/  (ili SU_OWNER / SU_REPO ispod)
+    var OWNER = '', REPO = '';
+    var host = location.hostname.match(/^([^.]+)\.github\.io$/i);
+    if (host) {
+      OWNER = host[1];
+      var seg = location.pathname.split('/').filter(Boolean)[0] || '';
+      REPO = seg && !/\.html?$/i.test(seg) ? decodeURIComponent(seg) : host[1] + '.github.io';
+    }
+
+    function withTimeout(p, ms) {
+      return new Promise(function (res, rej) {
+        var t = setTimeout(function () { rej(new Error('timeout')); }, ms);
+        p.then(function (v) { clearTimeout(t); res(v); }, function (e) { clearTimeout(t); rej(e); });
+      });
+    }
+    function getText(url, opts) {
+      return withTimeout(fetch(url, opts || { cache: 'no-store' }).then(function (r) {
+        if (!r.ok) throw new Error(r.status);
+        return r.text();
+      }), 8000);
+    }
+
+    var t = Date.now();
+    var sources = [];
+    if (OWNER && REPO) {
+      sources.push(function (p) {
+        return getText('https://api.github.com/repos/' + OWNER + '/' + REPO + '/contents/' + p + '?t=' + t,
+          { cache: 'no-store', headers: { Accept: 'application/vnd.github.raw' } });
+      });
+      sources.push(function (p) {
+        return getText('https://raw.githubusercontent.com/' + OWNER + '/' + REPO + '/HEAD/' + p + '?t=' + t);
+      });
+    }
+    sources.push(function (p) { return getText(p + '?t=' + t); });
+
+    // Pronađi prvi izvor koji radi; isti izvor koristi i za ostale fajlove
+    function load(path, from) {
+      var i = from || 0;
+      return sources[i](path).then(function (txt) { return { txt: txt, src: i }; }, function () {
+        if (i + 1 >= sources.length) throw new Error('nema izvora');
+        return load(path, i + 1);
+      });
+    }
+
+    load('config.js').then(function (c) {
+      window.SITE_CONFIG = undefined;
+      new Function(c.txt)();
       var cfg = window.SITE_CONFIG;
-      if (!cfg) return fail();
+      if (!cfg) throw new Error('config');
       var kind = cfg.type === 'update' ? 'update' : 'hub';
-      var v = encodeURIComponent(cfg.version || Date.now());
-      var css = document.createElement('link');
-      css.rel = 'stylesheet';
-      css.href = kind + '.css?v=' + v;
-      css.onload = css.onerror = function () {
-        var js = document.createElement('script');
-        js.src = kind + '.js?v=' + v;
-        js.onload = function () { clearTimeout(slow); boot.remove(); };
-        js.onerror = fail;
-        document.body.appendChild(js);
-      };
-      document.head.appendChild(css);
-    };
-    document.head.appendChild(c);
+      return Promise.all([load(kind + '.css', c.src), load(kind + '.js', c.src)]).then(function (r) {
+        var st = document.createElement('style');
+        st.textContent = r[0].txt;
+        document.head.appendChild(st);
+        clearTimeout(slow);
+        boot.remove();
+        new Function(r[1].txt)();
+      });
+    }).catch(fail);
   })();
   </script>
 </body>
